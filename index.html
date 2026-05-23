@@ -1,0 +1,58 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <title>MD In-Place Editor</title>
+</head>
+<body>
+
+<h2>Markdown In-Place Cleaner</h2>
+
+<button onclick="pickFiles()">Select Files & Edit</button>
+
+<script>
+async function pickFiles() {
+  try {
+    const fileHandles = await window.showOpenFilePicker({
+      multiple: true,
+      types: [{
+        description: 'Markdown Files',
+        accept: { 'text/markdown': ['.md'] }
+      }]
+    });
+
+    for (const handle of fileHandles) {
+      const file = await handle.getFile();
+      let text = await file.text();
+
+      // --- CLEANING LOGIC ---
+
+      // 1. Remove all forward slashes
+      let cleaned = text.replace(/\//g, '');
+
+      // 2. Fix excessive newlines
+      cleaned = cleaned.replace(/\n{3,}/g, '\n\n');
+
+      // 3. Fix escaped markdown like \### → ###
+      cleaned = cleaned.replace(/\\(#+)/g, '$1');
+
+      // 4. Optional: clean stray backslashes before text
+      cleaned = cleaned.replace(/\\([^\n])/g, '$1');
+
+      // --- WRITE BACK TO FILE ---
+
+      const writable = await handle.createWritable();
+      await writable.write(cleaned);
+      await writable.close();
+    }
+
+    alert("Files updated successfully.");
+  } catch (err) {
+    console.error(err);
+    alert("Operation cancelled or not supported.");
+  }
+}
+</script>
+
+</body>
+</html>

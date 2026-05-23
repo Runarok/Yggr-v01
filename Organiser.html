@@ -1,0 +1,352 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="UTF-8" />
+<title>Smart File Organizer</title>
+
+<style>
+:root{
+  --bg:#0b0f17;
+  --panel:#111827;
+  --border:#1f2937;
+  --accent:#38bdf8;
+  --text:#e5e7eb;
+  --muted:#94a3b8;
+  --danger:#fb7185;
+}
+
+*{
+  box-sizing:border-box;
+  font-family:Consolas, monospace;
+}
+
+body{
+  margin:0;
+  height:100vh;
+  display:grid;
+  grid-template-columns: 35% 65%;
+  background:var(--bg);
+  color:var(--text);
+}
+
+/* LEFT PANEL */
+.left{
+  border-right:1px solid var(--border);
+  display:flex;
+  flex-direction:column;
+  overflow:hidden;
+}
+
+.left-header{
+  padding:10px;
+  border-bottom:1px solid var(--border);
+}
+
+.left-body{
+  padding:10px;
+  overflow:auto;
+  flex:1;
+}
+
+button{
+  width:100%;
+  padding:10px;
+  margin:5px 0;
+  border:none;
+  font-weight:bold;
+  cursor:pointer;
+  border-radius:6px;
+}
+
+.primary{ background:var(--accent); }
+.danger{ background:var(--danger); }
+
+/* RIGHT PANEL */
+.right{
+  display:flex;
+  flex-direction:column;
+  overflow:hidden;
+}
+
+.right-top{
+  flex:1;
+  padding:10px;
+  border-bottom:1px solid var(--border);
+  display:flex;
+  flex-direction:column;
+}
+
+textarea{
+  flex:1;
+  width:100%;
+  background:#0f172a;
+  color:white;
+  border:1px solid var(--border);
+  padding:10px;
+  outline:none;
+  border-radius:6px;
+  resize:none;
+}
+
+/* LOG */
+.right-bottom{
+  height:160px;
+  padding:10px;
+  overflow:auto;
+  font-size:12px;
+  color:var(--muted);
+  white-space:pre-wrap;
+  background:#0b0f17;
+}
+
+/* TREE */
+.folder{
+  color:var(--accent);
+  cursor:pointer;
+  padding:3px;
+}
+
+.file{
+  margin-left:15px;
+}
+</style>
+</head>
+
+<body>
+
+<!-- LEFT -->
+<div class="left">
+
+  <div class="left-header">
+    <button class="primary" onclick="openFolder()">📂 Open Folder</button>
+    <button onclick="generateJSON()">📦 Generate JSON</button>
+    <button onclick="execute()">⚡ Execute</button>
+    <button class="danger" onclick="undo()">↩ Undo</button>
+
+    <label style="font-size:12px;display:block;margin-top:5px;">
+      <input type="checkbox" id="caseFix">
+      Smart match (ignore case + extension)
+    </label>
+  </div>
+
+  <div class="left-body">
+    <h3>Explorer</h3>
+    <div id="tree"></div>
+  </div>
+
+</div>
+
+<!-- RIGHT -->
+<div class="right">
+
+  <div class="right-top">
+    <h3 style="margin:0 0 8px 0;color:#38bdf8;">Organization JSON</h3>
+    <textarea id="json">{}</textarea>
+  </div>
+
+  <div class="right-bottom" id="log">Ready...</div>
+
+</div>
+
+<script>
+
+let rootHandle = null;
+let structure = null;
+let snapshotData = null;
+
+/* ---------------- OPEN ---------------- */
+async function openFolder(){
+  rootHandle = await window.showDirectoryPicker();
+  await reload();
+  log("Folder loaded ✔");
+}
+
+/* ---------------- SNAPSHOT ---------------- */
+async function snapshot(){
+  snapshotData = await readDir(rootHandle);
+}
+
+/* ---------------- READ DIR ---------------- */
+async function readDir(dir){
+  let node = {files:[], children:{}};
+
+  for await (const [name, handle] of dir.entries()){
+    if(handle.kind === "file"){
+      node.files.push({name, handle});
+    } else {
+      node.children[name] = await readDir(handle);
+      node.children[name].handle = handle;
+    }
+  }
+
+  node.handle = dir;
+  return node;
+}
+
+/* ---------------- RELOAD ---------------- */
+async function reload(){
+  structure = await readDir(rootHandle);
+  render();
+}
+
+/* ---------------- NORMALIZE ---------------- */
+function normalize(name){
+  return name.toLowerCase().replace(/\.[^/.]+$/, "");
+}
+
+/* ---------------- FLATTEN ---------------- */
+async function flatten(dir){
+  let map = {};
+
+  for await (const [name, handle] of dir.entries()){
+    if(handle.kind === "file"){
+      map[normalize(name)] = {handle, name};
+    }
+
+    if(handle.kind === "directory"){
+      Object.assign(map, await flatten(handle));
+    }
+  }
+
+  return map;
+}
+
+/* ---------------- MOVE FILE ---------------- */
+async function moveFile(fileObj, targetDir, newName){
+  const file = await fileObj.handle.getFile();
+
+  const finalName = newName.includes(".")
+    ? newName
+    : fileObj.name; // preserve original extension if missing
+
+  const newHandle = await targetDir.getFileHandle(finalName, {create:true});
+  const writer = await newHandle.createWritable();
+
+  await writer.write(await file.arrayBuffer());
+  await writer.close();
+
+  await fileObj.handle.remove();
+}
+
+/* ---------------- GENERATE JSON ---------------- */
+async function generateJSON(){
+  const data = await readDir(rootHandle);
+  let out = {};
+
+  function walk(node, path){
+    let key = path.split("/").pop();
+
+    if(node.files.length){
+      out[key] = node.files.map(f => f.name);
+    }
+
+    for(let k in node.children){
+      walk(node.children[k], path + "/" + k);
+    }
+  }
+
+  walk(data, "ROOT");
+
+  document.getElementById("json").value =
+    JSON.stringify(out, null, 2);
+
+  log("JSON generated ✔");
+}
+
+/* ---------------- EXECUTE ---------------- */
+async function execute(){
+  try{
+
+    await snapshot();
+
+    const plan = JSON.parse(document.getElementById("json").value);
+    const files = await flatten(rootHandle);
+    const smart = document.getElementById("caseFix").checked;
+
+    for(let folder in plan){
+
+      const list = plan[folder];
+      if(!Array.isArray(list)){
+        throw new Error(`Invalid folder format: ${folder}`);
+      }
+
+      const target = await rootHandle.getDirectoryHandle(folder, {create:true});
+
+      for(let item of list){
+
+        const key = normalize(item);
+
+        if(!files[key]){
+          log("⚠ Missing: " + item);
+          continue;
+        }
+
+        const fileObj = files[key];
+
+        await moveFile(fileObj, target, item);
+        log("Moved: " + fileObj.name + " → " + folder);
+      }
+    }
+
+    await reload();
+    log("✔ Done");
+
+  } catch(e){
+    log("❌ ERROR: " + e.message);
+  }
+}
+
+/* ---------------- UNDO ---------------- */
+async function undo(){
+  if(!snapshotData){
+    log("Nothing to undo");
+    return;
+  }
+
+  structure = snapshotData;
+  render();
+
+  log("↩ UI restored (disk undo not fully supported in browser)");
+}
+
+/* ---------------- RENDER ---------------- */
+function render(){
+  const el = document.getElementById("tree");
+  el.innerHTML = "";
+
+  function build(node, parent, path){
+
+    let wrap = document.createElement("div");
+
+    let folder = document.createElement("div");
+    folder.className = "folder";
+    folder.textContent = "📁 " + path;
+
+    wrap.appendChild(folder);
+
+    for(let k in node.children){
+      build(node.children[k], wrap, path + "/" + k);
+    }
+
+    node.files.forEach(f=>{
+      let file = document.createElement("div");
+      file.className = "file";
+      file.textContent = "📄 " + f.name;
+      wrap.appendChild(file);
+    });
+
+    parent.appendChild(wrap);
+  }
+
+  build(structure, el, "ROOT");
+}
+
+/* ---------------- LOG ---------------- */
+function log(msg){
+  document.getElementById("log").textContent += "\n" + msg;
+}
+
+</script>
+
+</body>
+</html>
